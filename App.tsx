@@ -29,6 +29,8 @@ import JobsView from './components/JobsView';
 import AuthView from './components/AuthView';
 import AdminView from './components/AdminView';
 import { t } from './constants';
+import { handleAuthCallback, getUser, logout, AuthError } from '@netlify/identity';
+import { profileFromUser } from './services/authProfile';
 
 const App: React.FC = () => {
   const [isLoaded, setIsLoaded] = useState(false);
@@ -60,20 +62,49 @@ const App: React.FC = () => {
     text: ''
   });
 
-  // Persist Auth Session
+  // Auth messages coming from email links (confirmation / password recovery)
+  const [authNotice, setAuthNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [recoveryMode, setRecoveryModeState] = useState(false);
+  const recoveryModeRef = React.useRef(false);
+  const setRecoveryMode = (v: boolean) => { recoveryModeRef.current = v; setRecoveryModeState(v); };
+
+  // Restore session from Netlify Identity (only email-verified users can be logged in)
   useEffect(() => {
-    const savedProfile = localStorage.getItem('gramai_profile');
-    if (savedProfile) {
-      const parsed = JSON.parse(savedProfile);
-      setProfile(parsed);
-      if (parsed.preferences?.language) setLanguage(parsed.preferences.language);
-    }
-    // Check for admin session
-    const adminSession = localStorage.getItem('gramai_admin');
-    if (adminSession === 'true') {
-      setIsAdmin(true);
-    }
-    setIsLoaded(true);
+    const init = async () => {
+      const savedProfile = localStorage.getItem('gramai_profile');
+      if (savedProfile) {
+        try {
+          const parsed = JSON.parse(savedProfile);
+          if (parsed.preferences?.language) setLanguage(parsed.preferences.language);
+        } catch { /* ignore */ }
+      }
+      const adminSession = localStorage.getItem('gramai_admin');
+      if (adminSession === 'true') setIsAdmin(true);
+
+      try {
+        const result = await handleAuthCallback();
+        if (result?.type === 'confirmation' && result.user) {
+          setAuthNotice({ type: 'success', text: 'Email verified! You are now logged in.' });
+        } else if (result?.type === 'recovery') {
+          setRecoveryMode(true);
+        }
+      } catch (err) {
+        setAuthNotice({
+          type: 'error',
+          text: err instanceof AuthError ? `Link could not be verified: ${err.message}` : 'This link is invalid or has expired.',
+        });
+      }
+
+      const user = await getUser();
+      if (user && user.confirmedAt) {
+        if (!recoveryModeRef.current) setProfile(profileFromUser(user));
+      } else {
+        // No verified Identity session: drop any stale local login
+        localStorage.removeItem('gramai_profile');
+      }
+      setIsLoaded(true);
+    };
+    init();
   }, []);
 
   useEffect(() => {
@@ -128,13 +159,16 @@ const App: React.FC = () => {
   }
 
   // --- AUTH VIEW ---
-  if (!profile.isAuthenticated) {
+  if (!profile.isAuthenticated || recoveryMode) {
     return (
       <AuthView 
         setProfile={setProfile} 
         language={language} 
         setLanguage={setLanguage}
         onAdminLogin={handleAdminLogin}
+        notice={authNotice}
+        recoveryMode={recoveryMode}
+        onRecoveryDone={() => setRecoveryMode(false)}
       />
     );
   }
@@ -242,7 +276,8 @@ const App: React.FC = () => {
 
           <div className="p-6 border-t border-emerald-800 relative z-10 bg-emerald-900/50">
             <button 
-              onClick={() => {
+              onClick={async () => {
+                try { await logout(); } catch { /* ignore */ }
                 localStorage.removeItem('gramai_profile');
                 window.location.reload();
               }}

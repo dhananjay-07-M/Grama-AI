@@ -2,29 +2,56 @@
 import React, { useState } from 'react';
 import { 
   ShieldCheck, Loader2, Leaf, Globe, 
-  ChevronDown, ArrowRight,
+  ChevronDown, ArrowRight, Mail, Lock, User as UserIcon, MailCheck,
   Sprout, TrendingUp, CloudSun, CheckCircle, MapPin, Users, HeartHandshake
 } from 'lucide-react';
+import { login, signup, requestPasswordRecovery, updateUser, getUser, AuthError, MissingIdentityError } from '@netlify/identity';
 import { UserProfile, Language } from '../types';
 import { LANGUAGES } from '../constants';
+import { profileFromUser } from '../services/authProfile';
 
 interface AuthViewProps {
   setProfile: (profile: UserProfile) => void;
   language: Language;
   setLanguage: (lang: Language) => void;
   onAdminLogin: () => void;
+  notice?: { type: 'success' | 'error'; text: string } | null;
+  recoveryMode?: boolean;
+  onRecoveryDone?: () => void;
 }
 
-const AuthView: React.FC<AuthViewProps> = ({ setProfile, language, setLanguage, onAdminLogin }) => {
+type FarmerStep = 'login' | 'register' | 'verify' | 'forgot' | 'forgot-sent' | 'reset';
+
+const inputClass = "w-full pl-12 pr-4 py-4 rounded-2xl bg-white/5 border border-white/10 focus:border-emerald-500 focus:bg-white/10 focus:ring-4 focus:ring-emerald-500/20 outline-none transition-all font-bold text-white placeholder:text-slate-500 text-sm";
+const primaryBtn = "w-full py-4 bg-emerald-600 text-white rounded-2xl font-bold hover:bg-emerald-500 transition-all shadow-xl shadow-emerald-900/50 transform active:scale-95 flex justify-center items-center gap-2 text-sm disabled:opacity-60";
+
+const describeError = (err: unknown): string => {
+  if (err instanceof MissingIdentityError) return 'Login service is not available right now. Please try again later.';
+  if (err instanceof AuthError) {
+    const msg = (err.message || '').toLowerCase();
+    if (msg.includes('not confirmed')) return 'Your email is not verified yet. Please click the link we sent to your inbox.';
+    switch (err.status) {
+      case 401: return 'Invalid email or password.';
+      case 403: return 'New registrations are currently disabled.';
+      case 422: return err.message || 'Please check your email and password (min 6 characters).';
+      case 429: return 'Too many attempts. Please check your inbox or try again in a few minutes.';
+      default: return err.message || 'Something went wrong. Please try again.';
+    }
+  }
+  return 'Something went wrong. Please try again.';
+};
+
+const AuthView: React.FC<AuthViewProps> = ({ setProfile, language, setLanguage, onAdminLogin, notice, recoveryMode, onRecoveryDone }) => {
   const [loginType, setLoginType] = useState<'farmer' | 'admin'>('farmer');
-  const [authFlow, setAuthFlow] = useState<'login' | 'register'>('login');
   
   // Farmer State
-  const [step, setStep] = useState<'mobile' | 'otp' | 'register'>('mobile');
-  const [phone, setPhone] = useState('');
-  const [otp, setOtp] = useState('');
+  const [step, setStep] = useState<FarmerStep>(recoveryMode ? 'reset' : 'login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [name, setName] = useState('');
   const [authError, setAuthError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   
   // Admin State
   const [adminId, setAdminId] = useState('');
@@ -33,81 +60,122 @@ const AuthView: React.FC<AuthViewProps> = ({ setProfile, language, setLanguage, 
 
   const [isLoading, setIsLoading] = useState(false);
   const [showLangMenu, setShowLangMenu] = useState(false);
-  
-  // Simulation State for OTP
-  const [notificationCode, setNotificationCode] = useState('1234');
-  const [showNotification, setShowNotification] = useState(false);
 
   // --- Helpers ---
   const resetForm = () => {
-    setPhone('');
-    setOtp('');
-    setName('');
+    setPassword('');
+    setConfirmPassword('');
     setAuthError('');
+    setInfoMsg('');
     setAdminId('');
     setAdminPass('');
     setAdminError('');
-    setStep('mobile');
-    setAuthFlow('login');
-    setShowNotification(false);
+    setStep('login');
   };
 
-  const handleMobileSubmit = async (e: React.FormEvent) => {
+  const goTo = (next: FarmerStep) => {
+    setAuthError('');
+    setInfoMsg('');
+    setPassword('');
+    setConfirmPassword('');
+    setStep(next);
+  };
+
+  const isValidEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (phone.length < 10) {
-      setAuthError('Enter valid mobile number');
-      return;
-    }
+    if (!isValidEmail(email)) { setAuthError('Enter a valid email address'); return; }
+    if (!password) { setAuthError('Enter your password'); return; }
     setAuthError('');
     setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
-      setNotificationCode(Math.floor(1000 + Math.random() * 9000).toString());
-      setStep('otp');
-      setShowNotification(true);
-    }, 1500);
-  };
-
-  const handleOtpSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (otp !== notificationCode && otp !== '1234') {
-      setAuthError("Incorrect OTP");
-      return;
-    }
-    setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
-      if (authFlow === 'login') {
-         const mockProfile: UserProfile = {
-            isRegistered: true,
-            isAuthenticated: true,
-            name: 'Farmer User',
-            phone: phone,
-            email: '',
-            preferences: { hourlySms: true, schemeCalls: true, jobAlerts: true, emailReports: false }
-         };
-         setProfile(mockProfile);
-      } else {
-         setStep('register');
+    try {
+      const user = await login(email.trim(), password);
+      if (!user.confirmedAt) {
+        setStep('verify');
+        return;
       }
-    }, 1000);
+      setProfile(profileFromUser(user));
+    } catch (err) {
+      const msg = describeError(err);
+      if (msg.startsWith('Your email is not verified')) {
+        setStep('verify');
+      } else {
+        setAuthError(msg);
+      }
+    } finally {
+      setIsLoading(false);
+    }
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim()) { setAuthError('Enter your full name'); return; }
+    if (!isValidEmail(email)) { setAuthError('Enter a valid email address'); return; }
+    if (password.length < 6) { setAuthError('Password must be at least 6 characters'); return; }
+    if (password !== confirmPassword) { setAuthError('Passwords do not match'); return; }
+    setAuthError('');
     setIsLoading(true);
-    setTimeout(() => {
-      const newProfile: UserProfile = {
-        isRegistered: true,
-        isAuthenticated: true,
-        name: name,
-        phone: phone,
-        email: '',
-        preferences: { hourlySms: true, schemeCalls: true, jobAlerts: true, emailReports: false }
-      };
-      setProfile(newProfile);
-    }, 1000);
+    try {
+      const user = await signup(email.trim(), password, { full_name: name.trim() });
+      if (user.confirmedAt) {
+        setProfile(profileFromUser(user));
+      } else {
+        setPassword('');
+        setConfirmPassword('');
+        setStep('verify');
+      }
+    } catch (err) {
+      setAuthError(describeError(err));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (!password) { setAuthError('Enter your password to resend the verification email'); return; }
+    setAuthError('');
+    setIsLoading(true);
+    try {
+      await signup(email.trim(), password, name.trim() ? { full_name: name.trim() } : undefined);
+      setInfoMsg('If a new email could be sent, it is on its way. Emails can only be resent every 15 minutes.');
+    } catch (err) {
+      setAuthError(describeError(err));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleForgot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isValidEmail(email)) { setAuthError('Enter a valid email address'); return; }
+    setAuthError('');
+    setIsLoading(true);
+    try {
+      await requestPasswordRecovery(email.trim());
+      setStep('forgot-sent');
+    } catch (err) {
+      setAuthError(describeError(err));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (password.length < 6) { setAuthError('Password must be at least 6 characters'); return; }
+    if (password !== confirmPassword) { setAuthError('Passwords do not match'); return; }
+    setAuthError('');
+    setIsLoading(true);
+    try {
+      const user = await updateUser({ password });
+      onRecoveryDone?.();
+      setProfile(profileFromUser(user || (await getUser())!));
+    } catch (err) {
+      setAuthError(describeError(err));
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleAdminSubmit = (e: React.FormEvent) => {
@@ -213,72 +281,141 @@ const AuthView: React.FC<AuthViewProps> = ({ setProfile, language, setLanguage, 
                    </form>
                 ) : (
                    <>
-                      {step === 'mobile' && (
-                         <form onSubmit={handleMobileSubmit} className="space-y-6 animate-in fade-in slide-in-from-right-4">
-                            <div className="relative group">
-                               <div className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400 font-bold group-focus-within:text-emerald-400 transition-colors pointer-events-none">+91</div>
-                               <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))} className="w-full pl-14 pr-4 py-4 rounded-2xl bg-white/5 border border-white/10 focus:border-emerald-500 focus:bg-white/10 focus:ring-4 focus:ring-emerald-500/20 outline-none transition-all font-bold text-lg tracking-wide text-white placeholder:text-slate-500" placeholder="98765 43210" maxLength={10} />
-                            </div>
-
-                            {authError && <div className="bg-red-500/20 text-red-200 p-3 rounded-xl text-xs font-bold text-center border border-red-500/30">{authError}</div>}
-
-                            <button disabled={isLoading} className="w-full py-4 bg-emerald-600 text-white rounded-2xl font-bold hover:bg-emerald-500 transition-all shadow-xl shadow-emerald-900/50 transform active:scale-95 flex justify-center items-center gap-2 text-sm">
-                               {isLoading ? <Loader2 className="animate-spin" /> : <>Get Verification Code <ArrowRight size={16} /></>}
-                            </button>
-                         </form>
+                      {notice && step === 'login' && (
+                         <div className={`mb-5 p-3 rounded-xl text-xs font-bold text-center border ${notice.type === 'success' ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/30' : 'bg-red-500/20 text-red-200 border-red-500/30'}`}>{notice.text}</div>
                       )}
 
-                      {step === 'otp' && (
-                         <form onSubmit={handleOtpSubmit} className="space-y-6 animate-in fade-in slide-in-from-right-4">
-                            <div className="text-center mb-4">
-                               <div onClick={() => setStep('mobile')} className="inline-flex items-center gap-1 text-xs font-bold text-slate-400 hover:text-emerald-400 cursor-pointer mb-4 transition-colors">
-                                  Change Number
-                               </div>
-                               <h2 className="text-2xl font-bold text-white">Verify Identity</h2>
-                               <p className="text-slate-400 text-sm font-medium mt-1">Enter code sent to +91 {phone}</p>
+                      {step === 'login' && (
+                         <form onSubmit={handleLogin} className="space-y-4 animate-in fade-in slide-in-from-right-4">
+                            <div className="relative">
+                               <Mail size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} placeholder="you@example.com" />
+                            </div>
+                            <div className="relative">
+                               <Lock size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} placeholder="Password" />
+                            </div>
+                            <div className="text-right -mt-1">
+                               <button type="button" onClick={() => goTo('forgot')} className="text-[11px] font-bold text-slate-400 hover:text-emerald-400 transition-colors">Forgot password?</button>
                             </div>
 
-                            {showNotification && (
-                               <div onClick={() => setOtp(notificationCode)} className="bg-emerald-500/10 border border-emerald-500/30 p-4 rounded-xl flex items-center gap-3 cursor-pointer hover:bg-emerald-500/20 transition-colors animate-in slide-in-from-top-4 shadow-sm">
-                                  <div className="bg-emerald-500 p-2 rounded-full text-white shadow-sm"><ShieldCheck size={16} /></div>
-                                  <div className="flex-1">
-                                     <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">SMS Message</p>
-                                     <p className="text-sm font-bold text-white">Your OTP is {notificationCode}</p>
-                                  </div>
-                                  <ArrowRight size={14} className="text-emerald-400" />
-                               </div>
-                            )}
-                            
-                            <input type="text" value={otp} onChange={(e) => setOtp(e.target.value)} className="w-full py-4 text-center rounded-2xl bg-white/5 border border-white/10 focus:border-emerald-500 focus:bg-white/10 focus:ring-4 focus:ring-emerald-500/20 outline-none transition-all font-bold text-4xl tracking-[0.5em] text-white placeholder:text-slate-600" maxLength={4} placeholder="••••" />
-                            
                             {authError && <div className="bg-red-500/20 text-red-200 p-3 rounded-xl text-xs font-bold text-center border border-red-500/30">{authError}</div>}
-                            
-                            <button disabled={isLoading} className="w-full py-4 bg-emerald-600 text-white rounded-2xl font-bold hover:bg-emerald-500 transition-all shadow-xl shadow-emerald-900/50 transform active:scale-95 flex justify-center text-sm">
-                               {isLoading ? <Loader2 className="animate-spin" /> : 'Verify & Proceed'}
+
+                            <button disabled={isLoading} className={primaryBtn}>
+                               {isLoading ? <Loader2 className="animate-spin" /> : <>Login <ArrowRight size={16} /></>}
                             </button>
                          </form>
                       )}
 
                       {step === 'register' && (
-                         <form onSubmit={handleRegisterSubmit} className="space-y-6 animate-in fade-in slide-in-from-right-4">
-                            <div className="text-center mb-6">
-                               <h2 className="text-2xl font-bold text-white">Almost There</h2>
-                               <p className="text-slate-400 text-sm font-medium mt-1">Complete your profile to continue</p>
+                         <form onSubmit={handleRegister} className="space-y-4 animate-in fade-in slide-in-from-right-4">
+                            <div className="text-center mb-2">
+                               <h2 className="text-2xl font-bold text-white">Create Account</h2>
+                               <p className="text-slate-400 text-sm font-medium mt-1">We will send a verification link to your email</p>
                             </div>
-                            <div className="space-y-1.5">
-                               <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider ml-1">Full Name</label>
-                               <input type="text" value={name} onChange={(e) => setName(e.target.value)} className="w-full px-5 py-4 rounded-2xl bg-white/5 border border-white/10 focus:border-emerald-500 focus:bg-white/10 focus:ring-4 focus:ring-emerald-500/20 outline-none transition-all font-bold text-white text-sm" placeholder="e.g. Rajesh Kumar" />
+                            <div className="relative">
+                               <UserIcon size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="text" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="Full name, e.g. Rajesh Kumar" />
                             </div>
-                            <button disabled={isLoading} className="w-full py-4 bg-emerald-600 text-white rounded-2xl font-bold hover:bg-emerald-500 transition-all shadow-xl shadow-emerald-900/50 transform active:scale-95 flex justify-center text-sm">
-                               {isLoading ? <Loader2 className="animate-spin" /> : 'Create Account'}
+                            <div className="relative">
+                               <Mail size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} placeholder="you@example.com" />
+                            </div>
+                            <div className="relative">
+                               <Lock size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} placeholder="Password (min 6 characters)" />
+                            </div>
+                            <div className="relative">
+                               <Lock size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className={inputClass} placeholder="Confirm password" />
+                            </div>
+
+                            {authError && <div className="bg-red-500/20 text-red-200 p-3 rounded-xl text-xs font-bold text-center border border-red-500/30">{authError}</div>}
+
+                            <button disabled={isLoading} className={primaryBtn}>
+                               {isLoading ? <Loader2 className="animate-spin" /> : <>Register & Verify Email <ArrowRight size={16} /></>}
+                            </button>
+                         </form>
+                      )}
+
+                      {step === 'verify' && (
+                         <div className="space-y-5 text-center animate-in fade-in slide-in-from-right-4">
+                            <div className="w-16 h-16 mx-auto bg-emerald-500/20 border border-emerald-500/30 rounded-full flex items-center justify-center text-emerald-400"><MailCheck size={30} /></div>
+                            <div>
+                               <h2 className="text-2xl font-bold text-white">Verify your email</h2>
+                               <p className="text-slate-300 text-sm mt-2 leading-relaxed">We sent a verification link to <span className="font-bold text-white break-all">{email}</span>. Open it to activate your account — you'll be logged in automatically.</p>
+                               <p className="text-slate-500 text-xs mt-2">Can't find it? Check your spam folder.</p>
+                            </div>
+
+                            <div className="relative text-left">
+                               <Lock size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} placeholder="Password (to resend email)" />
+                            </div>
+
+                            {authError && <div className="bg-red-500/20 text-red-200 p-3 rounded-xl text-xs font-bold text-center border border-red-500/30">{authError}</div>}
+                            {infoMsg && <div className="bg-emerald-500/20 text-emerald-200 p-3 rounded-xl text-xs font-bold text-center border border-emerald-500/30">{infoMsg}</div>}
+
+                            <button type="button" disabled={isLoading} onClick={handleResend} className="w-full py-3 bg-white/10 text-white rounded-2xl font-bold hover:bg-white/20 transition-all text-sm border border-white/10 flex justify-center">
+                               {isLoading ? <Loader2 className="animate-spin" /> : 'Resend verification email'}
+                            </button>
+                            <button type="button" onClick={() => goTo('login')} className="text-xs font-bold text-emerald-400 hover:text-emerald-300 hover:underline">Already verified? Login</button>
+                         </div>
+                      )}
+
+                      {step === 'forgot' && (
+                         <form onSubmit={handleForgot} className="space-y-4 animate-in fade-in slide-in-from-right-4">
+                            <div className="text-center mb-2">
+                               <h2 className="text-2xl font-bold text-white">Reset Password</h2>
+                               <p className="text-slate-400 text-sm font-medium mt-1">Enter your email to receive a reset link</p>
+                            </div>
+                            <div className="relative">
+                               <Mail size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} placeholder="you@example.com" />
+                            </div>
+                            {authError && <div className="bg-red-500/20 text-red-200 p-3 rounded-xl text-xs font-bold text-center border border-red-500/30">{authError}</div>}
+                            <button disabled={isLoading} className={primaryBtn}>
+                               {isLoading ? <Loader2 className="animate-spin" /> : 'Send Reset Link'}
+                            </button>
+                            <div className="text-center">
+                               <button type="button" onClick={() => goTo('login')} className="text-xs font-bold text-emerald-400 hover:text-emerald-300 hover:underline">Back to Login</button>
+                            </div>
+                         </form>
+                      )}
+
+                      {step === 'forgot-sent' && (
+                         <div className="space-y-5 text-center animate-in fade-in slide-in-from-right-4">
+                            <div className="w-16 h-16 mx-auto bg-emerald-500/20 border border-emerald-500/30 rounded-full flex items-center justify-center text-emerald-400"><MailCheck size={30} /></div>
+                            <h2 className="text-2xl font-bold text-white">Check your inbox</h2>
+                            <p className="text-slate-300 text-sm leading-relaxed">If an account exists for <span className="font-bold text-white break-all">{email}</span>, a password reset link has been sent.</p>
+                            <button type="button" onClick={() => goTo('login')} className="text-xs font-bold text-emerald-400 hover:text-emerald-300 hover:underline">Back to Login</button>
+                         </div>
+                      )}
+
+                      {step === 'reset' && (
+                         <form onSubmit={handleReset} className="space-y-4 animate-in fade-in slide-in-from-right-4">
+                            <div className="text-center mb-2">
+                               <h2 className="text-2xl font-bold text-white">Set New Password</h2>
+                               <p className="text-slate-400 text-sm font-medium mt-1">Choose a new password for your account</p>
+                            </div>
+                            <div className="relative">
+                               <Lock size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} placeholder="New password (min 6 characters)" />
+                            </div>
+                            <div className="relative">
+                               <Lock size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                               <input type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className={inputClass} placeholder="Confirm new password" />
+                            </div>
+                            {authError && <div className="bg-red-500/20 text-red-200 p-3 rounded-xl text-xs font-bold text-center border border-red-500/30">{authError}</div>}
+                            <button disabled={isLoading} className={primaryBtn}>
+                               {isLoading ? <Loader2 className="animate-spin" /> : 'Save & Continue'}
                             </button>
                          </form>
                       )}
                       
-                      {step !== 'register' && (
+                      {(step === 'login' || step === 'register') && (
                          <div className="text-center pt-4">
-                            <button type="button" onClick={() => setAuthFlow(authFlow === 'login' ? 'register' : 'login')} className="text-xs font-bold text-emerald-400 hover:text-emerald-300 hover:underline transition-all">
-                               {authFlow === 'login' ? "Don't have an account? Register Now" : 'Already Registered? Login Here'}
+                            <button type="button" onClick={() => goTo(step === 'login' ? 'register' : 'login')} className="text-xs font-bold text-emerald-400 hover:text-emerald-300 hover:underline transition-all">
+                               {step === 'login' ? "Don't have an account? Register Now" : 'Already Registered? Login Here'}
                             </button>
                          </div>
                       )}
