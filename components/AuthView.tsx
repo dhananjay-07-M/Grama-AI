@@ -497,11 +497,7 @@ const AuthView: React.FC<AuthViewProps> = ({ setProfile, language, setLanguage, 
                <span className="text-2xl font-bold tracking-tight">GramAI</span>
             </div>
             
-            <div className="flex items-center gap-2 text-slate-400 mb-2">
-               <MapPin size={16} className="text-emerald-500" />
-               <span className="text-sm font-medium">Srinivas University, Mukka, Mangalore</span>
-            </div>
-            
+
             <p className="text-slate-600 text-xs mt-8">© {new Date().getFullYear()} GramAI Rural Empowerment. All rights reserved.</p>
          </div>
       </footer>
