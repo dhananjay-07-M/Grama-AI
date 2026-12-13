@@ -193,9 +193,7 @@ const AuthView: React.FC<AuthViewProps> = ({ setProfile, language, setLanguage, 
 
   const FOUNDERS = [
     "Dhananjay M",
-    "Bhagyashankar",
-    "Abubakar",
-    "Bharath SM"
+
   ];
 
   return (
