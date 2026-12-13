@@ -200,8 +200,7 @@ const AuthView: React.FC<AuthViewProps> = ({ setProfile, language, setLanguage, 
     <div className="min-h-screen font-sans bg-slate-900 text-white relative overflow-y-auto no-scrollbar selection:bg-emerald-500/30">
       
       {/* Navbar (Fixed) */}
-      <nav className="fixed top-0 left-0 right-0 z-50 p-6 transition-all duration-300">
-        <div className="max-w-7xl mx-auto flex justify-between items-center">
+
            <div className="flex items-center gap-2 text-white drop-shadow-md">
                <div className="bg-emerald-600/90 p-2 rounded-xl shadow-lg border border-emerald-400/30 backdrop-blur-md"><Leaf size={20} className="fill-white" /></div>
                <span className="text-2xl font-bold tracking-tight text-white drop-shadow-lg">GramAI</span>
