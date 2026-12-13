@@ -63,7 +63,7 @@ const SettingsView: React.FC<SettingsViewProps> = ({ language, setLanguage, prof
                  </div>
                  <div className="space-y-1">
                     <h2 className="text-3xl font-bold tracking-tight">{profile.name}</h2>
-                    <p className="text-emerald-100 text-sm font-medium flex items-center gap-2 bg-white/10 w-fit px-3 py-1 rounded-full"><Phone size={12} /> +91 {profile.phone}</p>
+                    <p className="text-emerald-100 text-sm font-medium flex items-center gap-2 bg-white/10 w-fit px-3 py-1 rounded-full"><Mail size={12} /> {profile.email}</p>
                  </div>
               </div>
 
